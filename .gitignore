@@ -1,0 +1,22 @@
+node_modules
+.next
+out
+build
+dist
+.env
+.env.local
+.env*.local
+storage/
+public/uploads/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+npm-debug.log*
+build.log
+dev.log
+dev2.log
+# Freebuff internal files
+.freebuff/
+
+# Keep example environment file
+!.env.example

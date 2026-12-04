@@ -1,0 +1,565 @@
+// Creator Research — PostgreSQL schema
+// Prisma ORM. Run `npm run db:migrate` to create tables.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Role {
+  MODERATOR
+  ADMIN
+  RESEARCHER
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum PaperStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  REVISION_REQUESTED
+  RESUBMITTED
+  APPROVED
+  REJECTED
+  READY_FOR_PUBLICATION
+  PUBLISHED
+}
+
+enum FileKind {
+  MANUSCRIPT
+  REVISION
+  PUBLICATION
+  CERTIFICATE
+}
+
+enum ReviewDecision {
+  APPROVE
+  REJECT
+  REQUEST_REVISION
+  COMMENT
+}
+
+enum ApplicationStatus {
+  PENDING
+  UNDER_REVIEW
+  INFORMATION_REQUIRED
+  APPROVED
+  REJECTED
+}
+
+enum ContactStatus {
+  NEW
+  READ
+  REPLIED
+  ARCHIVED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+  CANCELLED
+}
+
+enum EmailStatus {
+  // SMTP accepted the message for delivery.
+  SENT
+  // Resend accepted the message for delivery (queued by the provider).
+  ACCEPTED
+  FAILED
+  SKIPPED
+}
+
+enum NotificationKind {
+  SYSTEM
+  SUBMISSION
+  REVIEW
+  PUBLICATION
+  APPLICATION
+  MESSAGE
+}
+
+enum AuthTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+// ---------------------------------------------------------------------------
+// Identity & access
+// ---------------------------------------------------------------------------
+
+model User {
+  id              String     @id @default(cuid())
+  email           String     @unique
+  name            String
+  passwordHash    String
+  role            Role       @default(RESEARCHER)
+  status          UserStatus @default(PENDING_VERIFICATION)
+  emailVerifiedAt DateTime?
+  lastLoginAt     DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  profile             UserProfile?
+  sessions            Session[]
+  tokens              AuthToken[]
+  papers              ResearchPaper[]         @relation("ResearcherPapers")
+  reviews             PaperReview[]
+  statusChanges       PaperStatusHistory[]
+  notifications       Notification[]
+  paperVersions       PaperVersion[]
+  adminApplications   AdminAccessApplication[] @relation("ApplicantApplications")
+  reviewedApplications AdminAccessApplication[] @relation("ReviewedApplications")
+  auditLogs           AuditLog[]
+  payments            PaymentTransaction[]
+  publications        Publication[]           @relation("Publisher")
+  handledMessages     ContactMessage[]
+  uploadedByFiles     PaperFile[]             @relation("FileUploader")
+
+  @@index([role])
+  @@index([status])
+  @@map("users")
+}
+
+model UserProfile {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  institution  String?
+  department   String?
+  country      String?
+  designation  String?
+  phone        String?
+  orcid        String?
+  bio          String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model AuthToken {
+  id        String        @id @default(cuid())
+  tokenHash String        @unique
+  type      AuthTokenType
+  userId    String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime      @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@map("auth_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// Research catalogue & submissions
+// ---------------------------------------------------------------------------
+
+model ResearchCategory {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  papers ResearchPaper[]
+
+  @@map("research_categories")
+}
+
+model ResearchPaper {
+  id                   String     @id @default(cuid())
+  /// Human readable registration id, e.g. CR-2026-000001 (assigned on submission)
+  paperId              String?    @unique
+  researcherId         String
+  title                String
+  abstract             String
+  keywords             String[]
+  categoryId           String
+  subject              String
+  researchType         String
+  language             String     @default("English")
+  status               PaperStatus @default(DRAFT)
+  isSampleData         Boolean    @default(false)
+  rejectionReason      String?
+  revisionInstructions String?
+  submittedAt          DateTime?
+  decisionAt           DateTime?
+  publishedAt          DateTime?
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+
+  researcher    User                 @relation("ResearcherPapers", fields: [researcherId], references: [id])
+  category      ResearchCategory     @relation(fields: [categoryId], references: [id])
+  authors       PaperAuthor[]
+  files         PaperFile[]
+  versions      PaperVersion[]
+  reviews       PaperReview[]
+  statusHistory PaperStatusHistory[]
+  publication   Publication?
+  payments      PaymentTransaction[]
+
+  @@index([researcherId])
+  @@index([status])
+  @@index([categoryId])
+  @@index([publishedAt])
+  @@map("research_papers")
+}
+
+model PaperAuthor {
+  id             String  @id @default(cuid())
+  paperId        String
+  fullName       String
+  email          String
+  institution    String
+  department     String?
+  country        String
+  designation    String?
+  isCorresponding Boolean @default(false)
+  orderIndex     Int     @default(0)
+
+  paper ResearchPaper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+
+  @@index([paperId])
+  @@map("paper_authors")
+}
+
+model PaperFile {
+  id           String   @id @default(cuid())
+  paperId      String
+  kind         FileKind
+  version      Int      @default(1)
+  originalName String
+  storedName   String   @unique
+  mimeType     String
+  sizeBytes    Int
+  sha256       String?
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  paper       ResearchPaper  @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  uploadedBy  User?          @relation("FileUploader", fields: [uploadedById], references: [id])
+  versionedIn PaperVersion[] @relation("VersionFile")
+  publicationPdf Publication[] @relation("PublicationPdf")
+  publicationCertificate Publication[] @relation("PublicationCertificate")
+
+  @@index([paperId, kind])
+  @@map("paper_files")
+}
+
+model PaperVersion {
+  id          String   @id @default(cuid())
+  paperId     String
+  version     Int
+  fileId      String?
+  note        String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  paper     ResearchPaper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  file      PaperFile?    @relation("VersionFile", fields: [fileId], references: [id])
+  createdBy User?         @relation(fields: [createdById], references: [id])
+
+  @@unique([paperId, version])
+  @@map("paper_versions")
+}
+
+model PaperReview {
+  id                   String         @id @default(cuid())
+  paperId              String
+  reviewerId           String
+  decision             ReviewDecision
+  comments             String?
+  rejectionReason      String?
+  revisionInstructions String?
+  publicationNotes     String?
+  createdAt            DateTime       @default(now())
+
+  paper    ResearchPaper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  reviewer User          @relation(fields: [reviewerId], references: [id])
+
+  @@index([paperId])
+  @@index([reviewerId])
+  @@map("paper_reviews")
+}
+
+model PaperStatusHistory {
+  id          String      @id @default(cuid())
+  paperId     String
+  fromStatus  PaperStatus?
+  toStatus    PaperStatus
+  changedById String?
+  note        String?
+  createdAt   DateTime    @default(now())
+
+  paper     ResearchPaper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  changedBy User?         @relation(fields: [changedById], references: [id])
+
+  @@index([paperId])
+  @@map("paper_status_history")
+}
+
+// ---------------------------------------------------------------------------
+// Publication catalogue
+// ---------------------------------------------------------------------------
+
+model PublicationVolume {
+  id        String   @id @default(cuid())
+  year      Int
+  number    Int
+  title     String
+  createdAt DateTime @default(now())
+
+  issues       PublicationIssue[]
+  publications Publication[]
+
+  @@unique([year, number])
+  @@map("publication_volumes")
+}
+
+model PublicationIssue {
+  id          String    @id @default(cuid())
+  volumeId    String
+  number      Int
+  title       String?
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  volume       PublicationVolume @relation(fields: [volumeId], references: [id], onDelete: Cascade)
+  publications Publication[]
+
+  @@unique([volumeId, number])
+  @@map("publication_issues")
+}
+
+model Publication {
+  id                String   @id @default(cuid())
+  paperId           String   @unique
+  volumeId          String
+  issueId           String
+  publicationDate   DateTime
+  pageStart         Int?
+  pageEnd           Int?
+  pdfFileId         String?
+  certificateFileId String?
+  publishedById     String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  paper           ResearchPaper      @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  volume          PublicationVolume  @relation(fields: [volumeId], references: [id])
+  issue           PublicationIssue   @relation(fields: [issueId], references: [id])
+  pdfFile         PaperFile?         @relation("PublicationPdf", fields: [pdfFileId], references: [id])
+  certificateFile PaperFile?         @relation("PublicationCertificate", fields: [certificateFileId], references: [id])
+  publishedBy     User?              @relation("Publisher", fields: [publishedById], references: [id])
+
+  @@index([volumeId])
+  @@index([issueId])
+  @@map("publications")
+}
+
+model PublicationTemplate {
+  id           String   @id @default(cuid())
+  name         String
+  isActive     Boolean  @default(false)
+  headerText   String
+  footerText   String
+  primaryColor String   @default("#0b2038")
+  accentColor  String   @default("#1f65a8")
+  fontFamily   String   @default("Times")
+  config       Json?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("publication_templates")
+}
+
+// ---------------------------------------------------------------------------
+// Messaging & notifications
+// ---------------------------------------------------------------------------
+
+model EmailTemplate {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  name      String
+  subject   String
+  bodyHtml  String
+  isEnabled Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("email_templates")
+}
+
+model EmailLog {
+  id          String      @id @default(cuid())
+  toEmail     String
+  templateKey String?
+  subject     String
+  status      EmailStatus
+  error       String?
+  provider           String?
+  providerMessageId  String?
+  userId      String?
+  dedupeKey   String?     @unique
+  createdAt   DateTime    @default(now())
+
+  @@index([createdAt])
+  @@map("email_logs")
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  kind      NotificationKind @default(SYSTEM)
+  title     String
+  body      String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+model ContactMessage {
+  id          String        @id @default(cuid())
+  name        String
+  email       String
+  subject     String
+  message     String
+  status      ContactStatus @default(NEW)
+  handledById String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  handledBy User? @relation(fields: [handledById], references: [id])
+
+  @@index([status])
+  @@map("contact_messages")
+}
+
+// ---------------------------------------------------------------------------
+// Payments (architecture only — disabled by default)
+// ---------------------------------------------------------------------------
+
+model PaymentTransaction {
+  id            String        @id @default(cuid())
+  paperId       String?
+  userId        String?
+  amount        Decimal       @db.Decimal(10, 2)
+  currency      String        @default("INR")
+  status        PaymentStatus @default(PENDING)
+  gateway       String        @default("razorpay")
+  transactionId String?       @unique
+  metadata      Json?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  paper ResearchPaper? @relation(fields: [paperId], references: [id])
+  user  User?          @relation(fields: [userId], references: [id])
+
+  @@index([paperId])
+  @@index([status])
+  @@map("payment_transactions")
+}
+
+// ---------------------------------------------------------------------------
+// Moderation, audit & settings
+// ---------------------------------------------------------------------------
+
+model AdminAccessApplication {
+  id                    String            @id @default(cuid())
+  applicantUserId       String
+  organization          String
+  designation           String
+  applicationReason     String
+  additionalInformation String?
+  status                ApplicationStatus @default(PENDING)
+  moderatorNotes        String?
+  rejectionReason       String?
+  reviewedById          String?
+  reviewedAt            DateTime?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  applicant  User  @relation("ApplicantApplications", fields: [applicantUserId], references: [id], onDelete: Cascade)
+  reviewedBy User? @relation("ReviewedApplications", fields: [reviewedById], references: [id])
+
+  @@index([applicantUserId])
+  @@index([status])
+  @@map("admin_access_applications")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([actorId])
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+model WebsiteSetting {
+  key       String   @id
+  value     String
+  category  String   @default("general")
+  updatedAt DateTime @updatedAt
+
+  @@map("website_settings")
+}
+
+model PaperIdCounter {
+  year      Int @id
+  lastValue Int
+
+  @@map("paper_id_counters")
+}
